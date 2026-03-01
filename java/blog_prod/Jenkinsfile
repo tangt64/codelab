@@ -1,0 +1,87 @@
+pipeline {
+  agent any
+
+  parameters {
+    choice(name: 'TARGET', choices: ['podman', 'k8s'], description: '배포 대상 (podman play kube 또는 kubectl apply)')
+    string(name: 'TAG', defaultValue: 'v1', description: '이미지 태그 (예: v1, v2, 20260301)')
+    booleanParam(name: 'PUSH', defaultValue: true, description: '레지스트리로 push 수행')
+  }
+
+  environment {
+    REGISTRY = "registry.dustbox.kr"
+    IMAGE_NS = "lab/blog"
+    WEB_IMG  = "${REGISTRY}/${IMAGE_NS}/web"
+    API_IMG  = "${REGISTRY}/${IMAGE_NS}/api"
+    DB_IMG   = "${REGISTRY}/${IMAGE_NS}/db"
+  }
+
+  stages {
+    stage('Checkout') {
+      steps {
+        checkout scm
+      }
+    }
+
+    stage('Build WAR') {
+      steps {
+        sh '''
+          set -euxo pipefail
+          mvn -f blog/blog/pom.xml -DskipTests clean package
+        '''
+      }
+    }
+
+    stage('Build Images') {
+      steps {
+        sh '''
+          set -euxo pipefail
+          podman build --pull=always -t ${WEB_IMG}:${TAG} -f blog/Containerfile.web .
+          podman build --pull=always -t ${API_IMG}:${TAG} -f blog/Containerfile.api .
+          podman build --pull=always -t ${DB_IMG}:${TAG}  -f blog/Containerfile.db  .
+        '''
+      }
+    }
+
+    stage('Login & Push') {
+      when { expression { return params.PUSH } }
+      steps {
+        withCredentials([usernamePassword(credentialsId: 'registry-dustbox', usernameVariable: 'REG_USER', passwordVariable: 'REG_PASS')]) {
+          sh '''
+            set -euxo pipefail
+            echo "${REG_PASS}" | podman login ${REGISTRY} -u "${REG_USER}" --password-stdin
+            podman push ${WEB_IMG}:${TAG}
+            podman push ${API_IMG}:${TAG}
+            podman push ${DB_IMG}:${TAG}
+          '''
+        }
+      }
+    }
+
+    stage('Deploy') {
+      steps {
+        sh '''
+          set -euxo pipefail
+          RENDERED=/tmp/deploy.${TAG}.yaml
+          sed -e "s|registry.dustbox.kr/lab/blog/web:v1|${WEB_IMG}:${TAG}|g"                   -e "s|registry.dustbox.kr/lab/blog/api:v1|${API_IMG}:${TAG}|g"                   -e "s|registry.dustbox.kr/lab/blog/db:v1|${DB_IMG}:${TAG}|g"                   blog/deploy.yaml > ${RENDERED}
+
+          if [ "${TARGET}" = "podman" ]; then
+            podman play kube --replace ${RENDERED}
+            podman ps --format "table {{.Names}}\t{{.Image}}\t{{.Ports}}"
+            echo "UI: http://<HOST>:8080/"
+          else
+            kubectl delete pod blog-pod --ignore-not-found=true
+            kubectl apply -f ${RENDERED}
+            kubectl get pod blog-pod -o wide
+            echo "UI: http://<NODE-IP>:8080/"
+          fi
+        '''
+      }
+    }
+  }
+
+  post {
+    always {
+      sh 'podman images | head -n 30 || true'
+    }
+  }
+}

@@ -1,0 +1,53 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: blog-pod
+  labels:
+    app: blog
+spec:
+  restartPolicy: Always
+  containers:
+    - name: db
+      image: registry.dustbox.kr/lab/blog/db:v1
+      ports:
+        - containerPort: 5432
+      env:
+        - name: POSTGRES_DB
+          value: "blog"
+        - name: POSTGRES_USER
+          value: "blog"
+        - name: POSTGRES_PASSWORD
+          value: "blog"
+      volumeMounts:
+        - name: dbdata
+          mountPath: /var/lib/postgresql/data
+
+    - name: api
+      image: registry.dustbox.kr/lab/blog/api:v1
+      ports:
+        - containerPort: 8080
+      readinessProbe:
+        httpGet:
+          path: /
+          port: 8080
+        initialDelaySeconds: 10
+        periodSeconds: 10
+        failureThreshold: 12
+
+    - name: web
+      image: registry.dustbox.kr/lab/blog/web:v1
+      ports:
+        - containerPort: 80
+          hostPort: 8080
+      readinessProbe:
+        httpGet:
+          path: /
+          port: 80
+        initialDelaySeconds: 3
+        periodSeconds: 10
+
+  volumes:
+    - name: dbdata
+      hostPath:
+        path: /var/lib/blog-db
+        type: DirectoryOrCreate

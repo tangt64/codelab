@@ -1,0 +1,9 @@
+FROM postgres:18.1
+
+ENV POSTGRES_PASSWORD=blog \
+    POSTGRES_USER=blog \
+    POSTGRES_DB=blog
+
+# init SQL (first boot only)
+COPY blog/blog/docker/create_tables.sql /docker-entrypoint-initdb.d/001_create_tables.sql
+EXPOSE 5432
